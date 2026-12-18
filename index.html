@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Syllabus Splitter</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--ink:#e8ecf4;--dim:#9aa4b8;--accent:#5b8cff;--good:#3fbf7f;--bad:#e2564f;--warn:#e8b23a}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{padding:20px 24px;border-bottom:1px solid var(--line)}
+  h1{font-size:20px;margin:0}
+  .sub{color:var(--dim);font-size:13px}
+  main{max-width:900px;margin:0 auto;padding:24px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}
+  textarea,input[type=password],input[type=text],select{width:100%;background:#12151c;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  textarea{min-height:140px;resize:vertical}
+  label{display:block;color:var(--dim);font-size:13px;margin:12px 0 6px}
+  button{font:inherit;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#1e2430;color:var(--ink);cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#0b1020;font-weight:600}
+  button.ghost{background:transparent}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .pill{font-size:12px;padding:3px 9px;border-radius:99px;background:#202634;color:var(--dim)}
+  .pill.ok{background:rgba(63,191,127,.15);color:var(--good)}
+  .pill.warn{background:rgba(232,178,58,.15);color:var(--warn)}
+  .pill.bad{background:rgba(226,86,79,.15);color:var(--bad)}
+  pre{background:#12151c;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font:13px/1.5 ui-monospace,monospace;max-height:320px}
+  .muted{color:var(--dim);font-size:13px}
+  .sec{display:inline-block;margin:4px 6px 0 0;padding:4px 10px;border-radius:8px;background:#202634;font-size:13px}
+  .note{border-left:3px solid var(--warn);padding-left:12px;color:var(--dim);font-size:14px;margin-top:12px}
+  footer{padding:18px 24px;color:var(--dim);font-size:12px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Syllabus Splitter</h1>
+  <div class="sub">Paste a syllabus, get a drill spec you can run. Works without a key; a model drafts the questions.</div>
+</header>
+
+<main>
+  <div class="panel">
+    <label for="src">Syllabus or paper outline</label>
+    <textarea id="src" spellcheck="false" placeholder="Paste section headings and topics, one per line..."></textarea>
+    <div class="row">
+      <button class="primary" id="split">Split into a spec</button>
+      <button class="ghost" id="example">Load an example</button>
+      <span class="pill" id="status">no key: offline split</span>
+    </div>
+
+    <label for="key">Your model key (optional, stays in this browser)</label>
+    <div class="grid">
+      <input type="password" id="key" placeholder="paste a key to have questions drafted" autocomplete="off">
+      <select id="provider">
+        <option value="openai">OpenAI</option>
+        <option value="gemini">Google Gemini</option>
+      </select>
+    </div>
+    <div class="note" id="keynote">
+      Without a key this tool splits your syllabus into sections and stops there: no questions, because inventing
+      them without a model would be making things up. With a key, the model drafts objectively markable questions
+      against your sections. The key is kept in this tab only, is sent to the provider you pick, and never leaves
+      the browser for anywhere else.
+    </div>
+  </div>
+
+  <div class="panel" id="out" hidden>
+    <div class="row" style="justify-content:space-between;margin-top:0">
+      <strong id="specTitle"></strong>
+      <span class="muted" id="specMeta"></span>
+    </div>
+    <div id="sections" style="margin-top:10px"></div>
+    <div id="questions" style="margin-top:14px"></div>
+    <div class="row">
+      <button class="primary" id="copy">Copy the spec JSON</button>
+      <button class="ghost" id="download">Download spec.json</button>
+    </div>
+    <pre id="json" style="margin-top:14px"></pre>
+    <p class="muted">Feed this to Sprint Kit: <code>node sprintkit.mjs --spec spec.json --out app.html</code></p>
+  </div>
+</main>
+
+<footer>Example content is synthetic. Nothing is stored on a server; there is no server.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY_STORE = "syllabus-splitter-key";
+
+const EXAMPLE = `Certificate in Applied Mycology — Syllabus
+
+Section 1: Fungal morphology
+- hyphal types, septa, and coenocytic growth
+- fruiting bodies and spore dispersal
+- colony morphology on defined media
+
+Section 2: Fungal physiology
+- carbon source utilisation
+- temperature and pH growth envelopes
+- secondary metabolite production
+
+Section 3: Applied mycology
+- fermentation scale-up basics
+- quality control in spawn production
+- contamination diagnosis and prevention`;
+
+let lastSpec = null;
+
+function setStatus(text, cls){
+  const s = $("status");
+  s.textContent = text;
+  s.className = "pill" + (cls ? " " + cls : "");
+}
+
+function hasKey(){ return $("key").value.trim().length > 8; }
+
+function buildPrompt(src){
+  return [
+    "You convert a syllabus into a practice-question spec.",
+    "Return ONLY minified JSON, no prose, no code fences, shaped exactly:",
+    '{"title":string,"sections":[string],"questions":[{"s":string,"q":string,"o":[string,string,string,string],"a":0}]}',
+    "Rules: sections are short names taken from the syllabus. Every question's s must be one of sections.",
+    "o has exactly 4 short options; a is the 0-based index of the correct option.",
+    "Questions must be objectively markable, one line each, no 'discuss' prompts.",
+    "Draft 6 questions spread across the sections.",
+    "SYLLABUS:",
+    src.slice(0, 6000)
+  ].join("\n");
+}
+
+function extractJson(text){
+  if(!text) return null;
+  const cleaned = String(text).replace(/```json/gi, "```").split("```").join("\n").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if(start === -1 || end <= start) return null;
+  try { return JSON.parse(cleaned.slice(start, end + 1)); } catch(e) { return null; }
+}
+
+function validate(spec){
+  if(!spec || !Array.isArray(spec.sections) || !spec.sections.length) return "no sections in the reply";
+  if(!Array.isArray(spec.questions) || !spec.questions.length) return "no questions in the reply";
+  const set = new Set(spec.sections);
+  for(const q of spec.questions){
+    if(!set.has(q.s)) return "a question sat outside its sections";
+    if(!Array.isArray(q.o) || q.o.length < 2) return "a question had too few options";
+    if(!Number.isInteger(q.a) || q.a < 0 || q.a >= q.o.length) return "an answer index was out of range";
+  }
+  return null;
+}
+
+function offlineSplit(src){
+  const lines = src.split(/\n+/).map(l => l.trim()).filter(Boolean);
+  const sections = [];
+  for(const line of lines){
+    const m = line.match(/^(?:section\s*\d+[:.)-]?|unit\s*\d+[:.)-]?|\d+[.)])\s*(.+)$/i);
+    if(m && m[1] && m[1].length < 60) sections.push(m[1].trim());
+  }
+  const uniq = [...new Set(sections)];
+  if(uniq.length) return uniq;
+  const title = lines.find(l => l.length > 8 && l.length < 70 && !/:$/.test(l));
+  return [title || "General"];
+}
+
+async function callOpenAI(key, prompt){
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+    body: JSON.stringify({
+      model: "gpt-4o-mini",
+      temperature: 0.4,
+      messages: [
+        { role: "system", content: "You output only valid minified JSON. No commentary, no markdown." },
+        { role: "user", content: prompt }
+      ]
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok) throw new Error((data.error && data.error.message) || ("OpenAI returned " + res.status));
+  return data.choices[0].message.content;
+}
+
+async function callGemini(key, prompt){
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + encodeURIComponent(key);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+  });
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok) throw new Error((data.error && data.error.message) || ("Gemini returned " + res.status));
+  return data.candidates[0].content.parts.map(p => p.text).join("");
+}
+
+function render(spec, source){
+  lastSpec = spec;
+  $("out").hidden = false;
+  $("specTitle").textContent = spec.title || "Untitled spec";
+  $("specMeta").textContent = spec.sections.length + " sections, " + spec.questions.length + " questions · " + source;
+  $("sections").innerHTML = spec.sections.map(s => '<span class="sec">' + escapeHtml(s) + "</span>").join("");
+  $("questions").innerHTML = spec.questions.length
+    ? spec.questions.slice(0, 6).map(q => '<div class="muted" style="margin:6px 0">' + escapeHtml(q.s) + ": " + escapeHtml(q.q) + "</div>").join("")
+    : '<div class="muted">No questions drafted. This is the offline split.</div>';
+  $("json").textContent = JSON.stringify(spec, null, 2);
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+}
+
+async function split(){
+  const src = $("src").value.trim();
+  if(src.length < 20){ setStatus("paste a syllabus first", "bad"); return; }
+
+  const sections = offlineSplit(src);
+  const title = (src.split(/\n/)[0] || "Draft drill spec").slice(0, 80);
+
+  if(!hasKey()){
+    render({ title, sections, minutes: 5, questions: [] }, "no key");
+    setStatus("offline split, no key", "warn");
+    return;
+  }
+
+  $("split").disabled = true;
+  setStatus("asking the model", "warn");
+  const started = Date.now();
+  const key = $("key").value.trim();
+  const provider = $("provider").value;
+  try {
+    const text = provider === "gemini" ? await callGemini(key, buildPrompt(src)) : await callOpenAI(key, buildPrompt(src));
+    const spec = extractJson(text);
+    const problem = spec ? validate(spec) : "the reply was not JSON";
+    if(problem) throw new Error(problem);
+    spec.title = spec.title || title;
+    spec.minutes = spec.minutes || 5;
+    render(spec, provider + " · " + Math.round((Date.now() - started) / 1000) + "s");
+    setStatus("done in " + Math.round((Date.now() - started) / 1000) + "s", "ok");
+  } catch(err) {
+    render({ title, sections, minutes: 5, questions: [] }, "model failed, offline split only");
+    setStatus("model failed", "bad");
+    $("keynote").innerHTML = "The model call failed: " + escapeHtml(err.message) +
+      ". Sections above came from the offline split, and no questions were drafted, because inventing them " +
+      "would be making things up. Check the key and the provider, then try again.";
+  } finally {
+    $("split").disabled = false;
+  }
+}
+
+$("split").onclick = split;
+$("example").onclick = () => { $("src").value = EXAMPLE; setStatus(hasKey() ? "example loaded, key present" : "example loaded, offline split"); };
+$("key").oninput = () => {
+  const k = $("key").value.trim();
+  try { k ? sessionStorage.setItem(KEY_STORE, k) : sessionStorage.removeItem(KEY_STORE); } catch(e){}
+  setStatus(k ? "key present: the model will draft" : "no key: offline split", k ? "ok" : "");
+};
+$("copy").onclick = async () => {
+  if(!lastSpec) return;
+  try { await navigator.clipboard.writeText(JSON.stringify(lastSpec, null, 2)); setStatus("copied", "ok"); }
+  catch(e){ setStatus("copy blocked, select the JSON", "bad"); }
+};
+$("download").onclick = () => {
+  if(!lastSpec) return;
+  const blob = new Blob([JSON.stringify(lastSpec, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "spec.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+// capture hooks: ?demo=offline shows the no-key result, ?demo=key shows the key field populated
+const demo = new URLSearchParams(location.search).get("demo");
+if(demo === "offline"){ $("src").value = EXAMPLE; split(); }
+if(demo === "key"){ $("src").value = EXAMPLE; $("key").value = "sk-example-key-not-real"; setStatus("key present: the model will draft", "ok"); }
+</script>
+</body>
+</html>
